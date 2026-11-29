@@ -1,0 +1,78 @@
+---
+title: Releasing
+description: Local just commands, the packaging script, and the release-from-main pipeline.
+---
+
+# Releasing
+
+The plugin is released from `main`: every push publishes a new latest
+release, so `mesh-llm plugins install Mesh-LLM/eredu-plugin` always fetches
+the newest build. There are no manual tag dances.
+
+## Local commands
+
+`just` targets (defined in `justfile`, run under `bash -eu -o pipefail`):
+
+| Command | Does |
+| --- | --- |
+| `just verify` | `cargo fmt --all --check`, `cargo test --all-targets`, `cargo clippy --all-targets -- -D warnings`. Mock tests only — no real models, no credentials. |
+| `just build` | `cargo build --release --features mlx`; needs Xcode with the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`). |
+| `just check-native` | `cargo check --features mlx` — fast compile check of the native path. |
+| `just package v0.1.0` | Runs `scripts/package-macos.sh` and writes release archives to `dist/`. |
+| `just clean` | `cargo clean`. |
+
+Default `cargo` builds (no features) use mock-only code paths; anything
+touching MLX or Metal requires `--features mlx`.
+
+## What the package script produces
+
+`scripts/package-macos.sh <version>` refuses to run off an Apple Silicon Mac,
+then:
+
+1. Builds with `cargo build --locked --release --features mlx`.
+2. Stages the `eredu-plugin` binary with `README.md`, `LICENSE`, and a
+   `plugin.toml` whose version is rewritten to the tag.
+3. Ad-hoc codesigns (`codesign --force --sign -`) and strictly verifies the
+   signature — the shipped binary is ad-hoc signed, **not** notarized.
+4. Audits `otool -L` so the binary depends only on system libraries and
+   frameworks; any non-system dynamic dependency fails packaging.
+5. Runs `eredu-plugin --version` as a smoke test.
+6. Writes `dist/eredu-plugin-<version>-aarch64-apple-darwin.tar.gz` plus an
+   unversioned copy of the same archive, each with a SHA-256 sidecar.
+
+## CI pipeline
+
+`.github/workflows/release.yml` runs on every pull request and every push to
+`main`:
+
+- **Build job** (macOS `macos-26`): selects the newest installed Xcode and
+  ensures the Metal toolchain — MLX NAX kernels need a recent Metal compiler,
+  which older Xcode versions fail to provide — then runs the full verify suite
+  (including Clippy against the `mlx` release target), packages
+  `v0.1.<run_number>`, and uploads the archive as a 7-day artifact.
+- **Release job** (pushes to `main` only): downloads the artifact and creates
+  the GitHub release `v0.1.<run_number>` pinned to the exact `main` commit,
+  marked latest.
+
+There is no separate staging channel; the install command and the latest
+release always agree.
+
+## Licences
+
+Eredu is MIT OR Apache-2.0; this plugin is Apache-2.0. Model weights carry
+their own licences — the plugin never ships or downloads any.
+
+## What commonly goes wrong
+
+- **`just build` fails on Metal** — the Xcode Metal toolchain is missing;
+  download it with `xcodebuild -downloadComponent MetalToolchain`.
+- **Packaging refuses to run** — you are not on `Darwin arm64`.
+- **`non-system dynamic dependency found`** — a dependency linked a library
+  outside `/usr/lib` or `/System/Library`; the archive must stay
+  self-contained.
+- **`--locked` build drift** — `Cargo.lock` is authoritative for releases;
+  update it deliberately.
+
+For what the release binary supports at runtime, see
+[Options and Limits](/options/); for how releases behave inside Mesh, see
+[Getting Started](/getting-started/).

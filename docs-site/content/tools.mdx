@@ -1,0 +1,137 @@
+---
+title: Tools and Thinking
+description: The tool-call replay protocol, thinking control knobs, and when tool requests fail closed.
+---
+
+# Tools and thinking control
+
+The plugin supports checkpoint-native function calling: tools are rendered
+into the model's own chat template and decoded as native tool calls. Tool
+requests accept `tools`, `tool_choice` (`auto`, `none`, `required`), and
+`parallel_tool_calls` (default `false`). The plugin returns calls for your
+client to execute; it never executes tools itself.
+
+## The shortest working example
+
+Ask with a tool, get a call back, run it, replay the result:
+
+```json
+{
+  "model": "qwen3-1.7b-eredu",
+  "tool_choice": "required",
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "weather",
+        "parameters": { "type": "object" }
+      }
+    }
+  ],
+  "messages": [{ "role": "user", "content": "Weather in Bogotá?" }]
+}
+```
+
+The response message comes back with `finish_reason: "tool_calls"` and
+`tool_calls` whose `function.arguments` is a **JSON string** on the wire.
+Execute it yourself, then replay the assistant message unchanged plus a
+`role: "tool"` message carrying the matching `tool_call_id`:
+
+```json
+{
+  "model": "qwen3-1.7b-eredu",
+  "messages": [
+    { "role": "user", "content": "Weather in Bogotá?" },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_7",
+          "type": "function",
+          "function": {
+            "name": "weather",
+            "arguments": "{\"city\":\"Bogotá\"}"
+          }
+        }
+      ]
+    },
+    { "role": "tool", "tool_call_id": "call_7", "content": "sunny" }
+  ]
+}
+```
+
+Streaming behaves the same way: tool calls arrive as
+`tool_calls` deltas in SSE chunks that reassemble into one call, followed by
+a terminal frame with `finish_reason: "tool_calls"` and then `data: [DONE]`.
+
+## What the plugin accepts and rejects
+
+- `tool_choice` must be `auto`, `none`, or `required`. **Named-function
+  `tool_choice` objects are not supported and are rejected**, not silently
+  ignored.
+- `tool_choice: "required"` requires a nonempty `tools` array.
+- Every tool must have `type: "function"`, a nonempty `function.name`, and a
+  JSON-schema `function.parameters` object.
+- At most 128 tools per request.
+- On replay, tool-call arguments are normalized from their wire form (JSON
+  strings) into objects for the checkpoint template, and a replayed assistant
+  message with `content: null` is presented to the template as an empty
+  string — exactly the shape this plugin emits.
+
+## Native-tool templates: fail closed
+
+Tools require an Eredu registered native-tool template for the checkpoint.
+If the template does not support native tools, the plugin fails closed: the
+request errors with `native tools unavailable for this template: <reason>`
+instead of falling back to lossy text-level prompting. The readiness line the
+plugin prints at startup always reports `"tools": false` — readiness does not
+advertise blanket model tool capability; per-request validation does the
+talking.
+
+Validated locally with `mlx-community/Qwen3-1.7B-4bit`: a required tool call,
+result replay with `tool_choice: "none"` and a nonempty follow-up, and
+streaming tool-call output (`enable_thinking: false`). This is single-node
+adapter evidence, not qualification of every model or of parallel tool
+execution.
+
+## Thinking control
+
+Three knobs control reasoning, resolved with Mesh's own precedence — a caller
+supplied `chat_template_kwargs.enable_thinking` is authoritative:
+
+1. `chat_template_kwargs.enable_thinking` (removed from the kwargs and
+   applied; must be a boolean),
+2. then the explicit `enable_thinking` flag,
+3. then `reasoning_effort`, where `none` disables thinking and `minimal`,
+   `low`, `medium`, `high`, `xhigh`, or `max` enables it.
+
+If nothing is set, thinking control is left to the checkpoint template. All
+three forms work identically whether you call the plugin directly or through
+Mesh, because Mesh canonicalizes them into
+`chat_template_kwargs.enable_thinking` before forwarding — the form this
+plugin resolves. Any other `chat_template_kwargs` entries reach the
+checkpoint template unchanged.
+
+```json
+{
+  "model": "qwen3-1.7b-eredu",
+  "reasoning_effort": "none",
+  "messages": [{ "role": "user", "content": "Hello" }]
+}
+```
+
+## What commonly goes wrong
+
+- **Named `tool_choice`** (`{"type":"function","function":{"name":"…"}}`) is
+  rejected with a 400 naming the accepted values.
+- **`required` without tools** is rejected — the policy needs something to
+  require.
+- **Unsupported template** fails the request closed rather than degrading.
+- **Replay without `tool_call_id`** on the tool message is rejected; the
+  template needs call/result identity to line up.
+- **Thinking knob of the wrong type** (for example a string where
+  `chat_template_kwargs.enable_thinking` expects a boolean) is rejected.
+
+Request-field defaults and the full validation table are in
+[Options and Limits](/options/).

@@ -1,0 +1,109 @@
+---
+title: Getting Started
+description: Install the plugin, point it at a local MLX model, and verify a request through Mesh.
+---
+
+# Getting started
+
+Three steps: install the release binary, pick a model directory, and add the
+plugin to your Mesh configuration.
+
+## 1. Install
+
+```sh
+mesh-llm plugins install Mesh-LLM/eredu-plugin
+```
+
+This downloads the latest release built from `main`. It is a single binary
+(ad-hoc signed, not notarized), so there is nothing else to install — and it
+never downloads model weights. Releases are produced on every push to `main`
+(see [Releasing](/releasing/)).
+
+## 2. Pick a model
+
+Point the plugin at a local MLX safetensors model directory containing
+`config.json`, `tokenizer.json`, and `*.safetensors`. If you already have
+`mlx-community/Qwen3-1.7B-4bit` in your Hugging Face cache, find its
+snapshot directory:
+
+```sh
+ls -d ~/.cache/huggingface/hub/models--mlx-community--Qwen3-1.7B-4bit/snapshots/*
+```
+
+The plugin does not resolve Hugging Face repo names itself — only local
+directories. If the path does not exist, the binary refuses to start with
+`model path does not exist: <path>`.
+
+## 3. Add it to Mesh
+
+Add to `~/.mesh-llm/config.toml` (edit an existing `[runtime]` section rather
+than adding a second one):
+
+```toml
+[runtime]
+mode = "on_demand"
+
+[[plugin]]
+name = "eredu-plugin"
+args = ["--model", "/absolute/path/to/model-dir", "--model-id", "qwen3-1.7b-eredu"]
+```
+
+The `name` must match the manifest in `plugin.toml`; the `args` are the
+plugin's own [command-line options](/options/). `--model-id` is the model
+name clients use in requests — it defaults to `eredu-local` if you leave it
+out.
+
+## 4. Verify
+
+```sh
+mesh-llm serve
+curl http://127.0.0.1:9337/v1/models
+curl http://127.0.0.1:9337/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3-1.7b-eredu","messages":[{"role":"user","content":"Hello"}]}'
+```
+
+The model loads when Mesh starts the plugin and appears in `/v1/models` once
+loaded — readiness is only advertised after loading completes. Stopping Mesh
+stops the plugin. Expect the first start to take a while: the checkpoint is
+loaded fully resident on the GPU before the plugin reports ready.
+
+## Run it without Mesh
+
+The binary is a standalone OpenAI-compatible server on its own:
+
+```sh
+~/.mesh-llm/plugins/installed/eredu-plugin/eredu-plugin --model /path/to/model-dir --port 8080
+# then talk to http://127.0.0.1:8080/v1
+```
+
+Without `--port` it binds an ephemeral loopback port and prints its address.
+Mesh registration only happens when `MESH_LLM_PLUGIN_ENDPOINT` is set in the
+environment, so a bare run stays standalone.
+
+## Sanity-check a checkpoint before serving
+
+`--check-model` loads the checkpoint through the same pinned native API the
+server uses, then exits without starting anything:
+
+```sh
+eredu-plugin --model /path/to/model-dir --check-model
+```
+
+It prints `native load succeeded: <path>` on success. This is a quick way to
+separate "the checkpoint loads" from "the HTTP layer works".
+
+## What commonly goes wrong
+
+- **Wrong model directory.** The path must contain an MLX safetensors
+  checkpoint (`config.json`, `tokenizer.json`, `*.safetensors`); a missing
+  path aborts startup.
+- **Wrong architecture.** Builds and release archives are Apple Silicon
+  (`aarch64-apple-darwin`) only; the packaging script refuses other hosts.
+- **Gatekeeper warning.** The binary is ad-hoc signed, not notarized, so
+  macOS may prompt on first launch of a downloaded archive.
+- **Model absent from `/v1/models`.** The list is served only after the
+  checkpoint has finished loading; a checkpoint that fails to load keeps the
+  plugin from becoming ready at all.
+
+Exact flag and field definitions are in [Options and Limits](/options/).

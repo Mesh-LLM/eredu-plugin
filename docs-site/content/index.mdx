@@ -1,0 +1,98 @@
+---
+title: Mesh Eredu plugin
+description: Run a local MLX model on Apple Silicon with Eredu, served through Mesh.
+---
+
+# Introducing the Eredu plugin
+
+`eredu-plugin` is an external [Mesh](https://github.com/Mesh-LLM/mesh-llm)
+plugin that serves one local MLX model on an Apple Silicon Mac through the
+OpenAI-compatible API Mesh already exposes. The engine underneath is
+[Eredu](https://github.com/jbg/eredu), pinned to a public revision. The plugin
+binds a loopback HTTP server, registers a single managed inference provider
+with Mesh, and never downloads model weights — you point it at an MLX
+safetensors directory that is already on disk.
+
+**Early access.** The plugin targets macOS on Apple Silicon (arm64) only. Its
+tool-calling behavior has been validated locally against a single
+`mlx-community/Qwen3-1.7B-4bit` checkpoint; that is adapter evidence, not
+qualification of every model. The release binary is ad-hoc signed, not
+notarized.
+
+## Why use it
+
+- **Local and private.** Inference runs on your Mac; nothing leaves the
+  machine and no weights are fetched at runtime.
+- **No new API to learn.** Text chat, streaming (SSE), and function calls
+  arrive as ordinary OpenAI JSON through Mesh's normal `/v1` endpoints.
+- **Checkpoint-native tool calls.** Tools are rendered into the model's own
+  chat template and decoded as native tool calls — when the checkpoint has a
+  registered native-tool template. Templates without that support fail
+  closed with an explicit error, never with silently mangled output.
+- **Thinking control that survives Mesh.** `enable_thinking`,
+  `reasoning_effort`, and `chat_template_kwargs` are forwarded the same way
+  Mesh normalizes them, so the knobs behave identically direct and through
+  Mesh.
+
+## The shortest working example
+
+Install the plugin, point Mesh at a local MLX model directory, and call it:
+
+```sh
+mesh-llm plugins install Mesh-LLM/eredu-plugin
+```
+
+Add to `~/.mesh-llm/config.toml` (edit an existing `[runtime]` section rather
+than adding a second one):
+
+```toml
+[runtime]
+mode = "on_demand"
+
+[[plugin]]
+name = "eredu-plugin"
+args = ["--model", "/absolute/path/to/model-dir", "--model-id", "qwen3-1.7b-eredu"]
+```
+
+Then:
+
+```sh
+mesh-llm serve
+curl http://127.0.0.1:9337/v1/models
+curl http://127.0.0.1:9337/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3-1.7b-eredu","messages":[{"role":"user","content":"Hello"}]}'
+```
+
+The model loads when Mesh starts the plugin and appears in the model list
+once loaded. Stopping Mesh stops the plugin. See
+[Getting Started](/getting-started/) for the full walkthrough, including
+running the binary without Mesh.
+
+## What the plugin does internally
+
+A dedicated owner thread loads the model fully resident on the default MLX
+device and owns all native model work. Requests are admitted one at a time,
+kept on a loopback HTTP data plane, and streamed out through bounded
+buffers, so a slow or vanished client can never stall the engine. Mesh's
+plugin connection carries control and lifecycle only. The details are in
+[Architecture](/architecture/).
+
+## What commonly goes wrong
+
+The model path must exist and point at an MLX safetensors directory; the
+release binary is Apple Silicon only; tool calls require a checkpoint with a
+native-tool template and are rejected otherwise; and the plugin returns tool
+calls for your client to execute — it never runs tools itself. The exact
+limits, defaults, and error responses are tabulated in
+[Options and Limits](/options/).
+
+## Where to go next
+
+- [Getting Started](/getting-started/) — install, configure, verify.
+- [Tools and Thinking](/tools/) — the tool-call replay protocol and thinking
+  knobs.
+- [Architecture](/architecture/) — the owner thread, admission, and the loopback
+  data plane.
+- [Options and Limits](/options/) — every flag, field, default, and error.
+- [Releasing](/releasing/) — how releases are built and published.

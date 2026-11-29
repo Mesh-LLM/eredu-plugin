@@ -1,0 +1,103 @@
+---
+title: Architecture
+description: The owner thread, bounded admission, the loopback data plane, and how Mesh registration works.
+---
+
+# Architecture
+
+One binary, one model, one in-flight request. The design rules are stated in
+the repository's `AGENTS.md`: inference stays on a loopback HTTP data plane,
+IPC handles control and lifecycle only, and native model objects belong to a
+dedicated owning worker.
+
+## Process layout
+
+`src/main.rs` parses four flags (`--model`, `--model-id`, `--port`,
+`--check-model`), refuses to start if the model path does not exist, and —
+under the `mlx` feature —:
+
+1. Binds a TCP listener on `127.0.0.1` (`--port`, default `0` = an ephemeral
+   port).
+2. Starts the worker, which loads the model before the server reports ready.
+3. Serves the axum router (`GET /v1/models`, `POST /v1/chat/completions`)
+   with graceful shutdown on `SIGTERM` or Ctrl-C.
+4. Prints one JSON readiness line to stderr —
+   `{"status":"ready","address":"…","tools":false}` — only after the model
+   has loaded.
+5. If `MESH_LLM_PLUGIN_ENDPOINT` is set, registers with Mesh and races the
+   plugin runtime against the HTTP server; without it the process is a
+   plain standalone server.
+
+Registration (`src/mesh.rs`) declares one managed `openai_compatible`
+inference provider whose URL is the plugin's own loopback `/v1` address. The
+plugin protocol handshake checks that the host speaks the exact protocol
+version the plugin was built against. The plugin name in the manifest comes
+from `MESH_LLM_PLUGIN_NAME` and defaults to `eredu`.
+
+## The owner thread
+
+`src/worker.rs` spawns a thread named `eredu-owner`. It is the only place
+native model objects are touched:
+
+- The **factory** (`Native::load`) runs first, on that thread: the checkpoint
+  is loaded through the pinned Eredu API as a fully resident execution plan
+  on the default MLX device (`src/native.rs`). The target model is converted
+  target-only — this plugin never selects drafting resources. If loading
+  fails, `Worker::start` fails and the plugin never becomes ready.
+- Each **job** runs `generate`, then `settle` (device `synchronize` plus
+  `reset`) before the admission permit is dropped. Settlement happens before
+  the final event is published, so capacity is released as soon as the
+  response is complete — a client that immediately submits its tool result is
+  not refused.
+- A settle failure is fatal to the loop: the error is emitted as an event and
+  the owner exits, so a wedged engine cannot keep serving.
+
+## Bounded admission and cancellation
+
+`src/admission.rs` guards capacity with a semaphore of one:
+
+- `submit` tries to acquire a permit; when a request is already running it
+  fails immediately and the HTTP layer answers `503 worker busy`. Requests
+  are never queued behind each other.
+- The HTTP task holds only a **disconnect guard**. If the client disconnects,
+  the guard marks the work cancelled — but the permit stays with the native
+  job until the owner settles it, so capacity is never released early.
+- The generation callback checks the cancelled flag and trips the native
+  cancellation token, and output is delivered with `try_send` into a bounded
+  channel (32 events): a full buffer or a vanished consumer fails delivery
+  and cancels generation rather than ever blocking a native callback.
+
+## Request flow
+
+1. `POST /v1/chat/completions` deserializes the body (1 MiB request limit)
+   and `ChatRequest::prepare` validates and normalizes it
+   (`src/request.rs`): model identity, message count and roles, tool policy,
+   tool schemas, thinking-knob precedence, and argument-string-to-object
+   normalization for replayed tool calls.
+2. The worker admits the request and hands it to the owner thread.
+3. The Eredu backend prepares the chat template — tools, tool choice,
+   parallel-call policy, thinking flags, and any extra template kwargs — and,
+   when tools or tool messages are present, consults
+   `native_tool_support`. An unsupported template fails the request closed
+   before any tokens are generated.
+4. Semantic events stream back over the bounded channel:
+   `Text`, `ToolStart`, `ToolArguments`, `Finished`, or `Error`. Only
+   schema-validated complete tool calls count; a generation that ends with a
+   call still open is an error, not a truncated tool call.
+5. `src/http.rs` shapes the OpenAI response — JSON or SSE, with
+   `finish_reason` mapped from `stop`, `length`, or `tool_calls` — and caps
+   accumulated non-streaming output at 1 MiB.
+
+## What commonly goes wrong here
+
+- **`worker busy` (503)** means another request is mid-flight; retry when it
+  completes rather than queueing.
+- **`worker exited without terminal event` (502)** means the owner thread
+  stopped — typically after a settle failure.
+- **Loading failure** keeps readiness from ever being advertised; Mesh sees a
+  plugin that never comes up rather than one that serves errors.
+- **Disconnects cancel generation** by design: an SSE client that hangs up
+  stops the GPU work instead of draining it.
+
+Per-flag, per-field, and per-error details are in
+[Options and Limits](/options/).
