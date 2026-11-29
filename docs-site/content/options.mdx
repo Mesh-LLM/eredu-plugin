@@ -1,0 +1,87 @@
+---
+title: Options and Limits
+description: Every command-line flag, request field, default, limit, and error response the plugin has.
+---
+
+# Options and limits
+
+Everything below is taken from `src/main.rs`, `src/request.rs`, `src/http.rs`,
+and `src/native.rs`. Unknown request fields are rejected outright — the
+request type uses `deny_unknown_fields`.
+
+## Command line
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--model <path>` | required | MLX safetensors model directory; must exist or the binary aborts. |
+| `--model-id <string>` | `eredu-local` | Model name served at `/v1/models` and required in requests. |
+| `--port <u16>` | `0` | Loopback port; `0` picks an ephemeral one. Always binds `127.0.0.1`. |
+| `--check-model` | off | Load the checkpoint through the pinned native API and exit; never serves. |
+
+Environment variables: `MESH_LLM_PLUGIN_ENDPOINT` (set by Mesh; its presence
+turns on plugin registration) and `MESH_LLM_PLUGIN_NAME` (manifest name,
+default `eredu`). Both builds without `--features mlx` refuse to serve or
+check models.
+
+## HTTP surface
+
+| Route | Behavior |
+| --- | --- |
+| `GET /v1/models` | Single-entry list: the `--model-id`, `owned_by: "eredu"`. |
+| `POST /v1/chat/completions` | Chat completion, JSON or SSE (`stream: true`). |
+
+Request bodies are capped at 1 MiB; accumulated non-streaming output is
+capped at 1 MiB and answered `502` past it.
+
+## Request fields
+
+| Field | Default | Constraints |
+| --- | --- | --- |
+| `model` | required | Must equal the configured `--model-id`, else `unknown model`. |
+| `messages` | required | 1 to 256 entries; roles `system`, `user`, `assistant`, `tool` only; `tool` messages require `tool_call_id`. |
+| `stream` | `false` | `true` switches to SSE with a trailing `data: [DONE]`. |
+| `max_tokens` | unset → `256` | 1 to 4096. |
+| `temperature` | unset | Finite and nonnegative; sampling is enabled only when it is set and greater than `0`. |
+| `tools` | `[]` | At most 128; each needs `type: "function"`, nonempty `function.name`, and a JSON-schema `function.parameters` object. |
+| `tool_choice` | unset → `auto` | `auto`, `none`, or `required`; `required` needs tools; named-function objects are rejected. |
+| `parallel_tool_calls` | `false` | `true` enables the native parallel policy (no explicit max). |
+| `enable_thinking` | unset | Boolean; overridden by `chat_template_kwargs.enable_thinking`. |
+| `reasoning_effort` | unset | `none` disables thinking; `minimal`, `low`, `medium`, `high`, `xhigh`, `max` enable it. |
+| `chat_template_kwargs` | `{}` | Passed to the checkpoint template; `enable_thinking` (boolean) is extracted as the authoritative thinking knob. |
+
+Generation itself runs with `add_generation_prompt: true`, no caller stop
+sequences, and no drafting; the finish reason maps to `stop`, `length`, or
+`tool_calls`.
+
+## Errors
+
+Every JSON error has the shape
+`{"error":{"message":"…","type":"eredu_error"}}`:
+
+| Status | When |
+| --- | --- |
+| `400` | Request validation: unknown model, message count or role, `max_tokens` or `temperature` range, tool policy, tool schema, missing `tool_call_id`, unsupported thinking-knob shape. |
+| `503` | `worker busy` or `worker unavailable` — another request holds the single admission slot. |
+| `502` | Native generation errors, output past 1 MiB, incomplete tool calls, or the worker exiting without a terminal event. |
+
+In SSE streams an error arrives as a `data:` frame containing
+`{"error":{"message":"…"}}`; if no terminal event was reached, `[DONE]` is
+not sent. Completion ids look like `chatcmpl-eredu-<n>`.
+
+## What commonly goes wrong
+
+- **`unknown model`** — the request `model` string does not match
+  `--model-id` exactly.
+- **`tool_choice must be auto, none or required; named selection is
+  unsupported`** — named-function selection is rejected by design.
+- **`native tools unavailable for this template: …`** — the checkpoint has no
+  registered native-tool template; fail-closed, not a fallback.
+- **`messages must contain 1 to 256 entries`** — empty histories and larger
+  batches are both rejected.
+- **`reasoning_effort must be one of none, minimal, low, medium, high, xhigh,
+  max`** — the accepted levels are fixed.
+- **`output exceeds limit`** — a single response cannot exceed 1 MiB.
+
+Related pages: [Tools and Thinking](/tools/) for the replay protocol,
+[Architecture](/architecture/) for why `worker busy` never queues, and
+[Getting Started](/getting-started/) for the install steps.
