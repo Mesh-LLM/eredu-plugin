@@ -1,10 +1,10 @@
 # Eredu for Mesh
 
-Run a local MLX model on your Apple Silicon Mac with
+Run a local MLX model with
 [Eredu](https://github.com/jbg/eredu), served through Mesh's normal
 OpenAI-compatible API.
 
-**Early access:** Apple Silicon (macOS arm64) only. Text chat, streaming and
+**Early access:** Text chat, streaming and
 checkpoint-native function calls through OpenAI JSON/SSE. Tools require an Eredu
 registered native-tool template; unsupported templates fail closed.
 
@@ -32,8 +32,13 @@ blanket model tool capability.
 mesh-llm plugins install Mesh-LLM/eredu-plugin
 ```
 
-This downloads the latest release built from `main`. It is a single binary
-(ad-hoc signed, not notarized). It never downloads model weights.
+This downloads the latest release built from `main` for the current target.
+The Apple Silicon package includes Metal. The Linux x86-64 and Windows x86-64 packages
+use MLX's CPU backend. Windows includes the required MLX and OpenBLAS DLLs.
+On Linux, install BLAS, LAPACK and LAPACKE runtime libraries before starting Mesh
+(`sudo apt-get install libblas3 liblapack3 liblapacke` on Ubuntu 22.04).
+On Windows, use an ASCII path to your model directory.
+The plugin never downloads model weights.
 
 ## 2. Pick a model
 
