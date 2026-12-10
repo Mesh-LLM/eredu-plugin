@@ -7,7 +7,7 @@ description = "Local Eredu inference endpoint for Mesh LLM"
 
 [features]
 default = []
-mlx = ["dep:eredu", "dep:eredu-core", "dep:eredu-backend-mlx", "eredu/mlx", "eredu-backend-mlx/metal", "eredu-backend-mlx/accelerate"]
+mlx = ["dep:eredu", "dep:eredu-core", "dep:eredu-backend-mlx", "eredu/mlx"]
 
 [dependencies]
 anyhow = "1"
@@ -21,6 +21,9 @@ mesh-llm-plugin = { git = "https://github.com/Mesh-LLM/mesh-llm.git", rev = "bc2
 eredu = { git = "https://github.com/jbg/eredu", rev = "465cf519fc5e0f90a40072320aa1d546103fbcc8", default-features = false, optional = true }
 eredu-core = { git = "https://github.com/jbg/eredu", rev = "465cf519fc5e0f90a40072320aa1d546103fbcc8", optional = true }
 eredu-backend-mlx = { git = "https://github.com/jbg/eredu", rev = "465cf519fc5e0f90a40072320aa1d546103fbcc8", default-features = false, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+eredu-backend-mlx = { git = "https://github.com/jbg/eredu", rev = "465cf519fc5e0f90a40072320aa1d546103fbcc8", default-features = false, optional = true, features = ["metal", "accelerate"] }
 
 [lints.rust]
 unsafe_code = "forbid"

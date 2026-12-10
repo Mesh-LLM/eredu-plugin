@@ -91,7 +91,7 @@ fn serve(args: Args) -> Result<()> {
     })
 }
 
-#[cfg(feature = "mlx")]
+#[cfg(all(feature = "mlx", unix))]
 async fn shutdown_signal() {
     let mut terminate =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
@@ -99,4 +99,9 @@ async fn shutdown_signal() {
         _ = tokio::signal::ctrl_c() => {},
         _ = async { match terminate.as_mut() { Some(t) => { t.recv().await; } None => std::future::pending().await } } => {},
     }
+}
+
+#[cfg(all(feature = "mlx", windows))]
+async fn shutdown_signal() {
+    let _ = tokio::signal::ctrl_c().await;
 }

@@ -11,30 +11,72 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   build:
-    runs-on: macos-26
+    name: Build and package (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            target: aarch64-apple-darwin
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - runner: windows-2022
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Newest Xcode and Metal toolchain
+        if: runner.os == 'macOS'
         run: |
           # MLX NAX kernels need a recent Metal compiler (Xcode 16.4's fails).
-          xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          xcode=$(printf '%s\n' /Applications/Xcode_*.app | sort -V | tail -1)
           sudo xcode-select -s "$xcode"
           xcodebuild -version
           xcrun metal --version || { xcodebuild -downloadComponent MetalToolchain && xcrun metal --version; }
+      - name: Install MLX CPU build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libblas-dev liblapack-dev liblapacke-dev
+      - name: Configure the MSVC toolchain for MLX
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          pushd "C:\Program Files (x86)\Microsoft Visual Studio\Installer\"
+          for /f "delims=" %%x in ('.\vswhere.exe -latest -property InstallationPath') do set VSPATH=%%x
+          popd
+          call "%VSPATH%\VC\Auxiliary\Build\vcvarsall.bat" x64 || exit /b 1
+          >>%GITHUB_ENV% echo CMAKE_GENERATOR=Ninja
+          >>%GITHUB_ENV% echo CARGO_PROFILE_DEV_DEBUG=0
+          >>%GITHUB_ENV% echo CARGO_PROFILE_TEST_DEBUG=0
+          >>%GITHUB_ENV% echo CARGO_INCREMENTAL=0
+          >>%GITHUB_ENV% set INCLUDE
+          >>%GITHUB_ENV% set LIB
+          >>%GITHUB_ENV% set LIBPATH
+          >>%GITHUB_PATH% echo %VCToolsInstallDir%bin\HostX64\x64
       - name: Verify (mock tests, fmt, clippy)
+        shell: bash
         run: |
           cargo fmt --all --check
           cargo test --locked --all-targets
           cargo clippy --locked --all-targets -- -D warnings
           cargo clippy --locked --release --features mlx --all-targets -- -D warnings
-      - name: Package
+          cargo test --locked --release --features mlx --all-targets
+      - name: Package for macOS
+        if: runner.os == 'macOS'
         run: bash scripts/package-macos.sh "v0.1.${{ github.run_number }}"
+      - name: Package for Linux or Windows
+        if: runner.os != 'macOS'
+        shell: bash
+        run: bash scripts/package-cpu.sh "v0.1.${{ github.run_number }}" "${{ matrix.target }}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: eredu-plugin-aarch64-apple-darwin
+          name: eredu-plugin-${{ matrix.target }}
           path: dist/*
           retention-days: 7
   release:
@@ -46,7 +88,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: eredu-plugin-aarch64-apple-darwin
+          pattern: eredu-plugin-*
+          merge-multiple: true
           path: dist
       - name: Publish latest release from main
         env:
