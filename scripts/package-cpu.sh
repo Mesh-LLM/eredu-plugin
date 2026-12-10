@@ -12,10 +12,11 @@ case "$target" in
     *) echo "unsupported CPU package target: $target" >&2; exit 1 ;;
 esac
 [[ $(rustc -vV | sed -n 's/^host: //p') == "$target" ]]
-cargo build --locked --release --features mlx --target-dir target
-
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
+cargo build --locked --release --features mlx --target-dir target \
+    --message-format=json-render-diagnostics > "$stage/build.json"
+
 pkg="$stage/eredu-plugin"
 mkdir -p "$pkg/licenses" dist
 cp "target/release/eredu-plugin$exe" README.md LICENSE "$pkg/"
@@ -23,8 +24,9 @@ sed -e "s/^version = .*/version = \"${version#v}\"/" \
     -e "s/^command = .*/command = \"eredu-plugin$exe\"/" \
     plugin.toml > "$pkg/plugin.toml"
 
-safemlx_manifest=$(cargo metadata --locked --features mlx --format-version 1 |
-    jq -er '.packages[] | select(.name == "safemlx-sys") | .manifest_path')
+safemlx=$(cargo metadata --locked --features mlx --format-version 1 |
+    jq -ec '.packages[] | select(.name == "safemlx-sys")')
+safemlx_manifest=$(jq -er '.manifest_path' <<< "$safemlx")
 if [[ -n "$exe" ]]; then
     safemlx_manifest=$(cygpath -u "$safemlx_manifest")
 fi
@@ -39,8 +41,24 @@ tar -xOf "$safemlx_dir/vendor/fmt-12.1.0.tar.gz" fmt-12.1.0/LICENSE > "$pkg/lice
 tar -xOf "$safemlx_dir/vendor/json-v3.11.3.tar.xz" json/LICENSE.MIT > "$pkg/licenses/nlohmann-json"
 
 if [[ -n "$exe" ]]; then
-    cp target/release/{mlx,mlxc,libopenblas}.dll "$pkg/"
-    cp target/release/build/safemlx-sys-*/out/build/_deps/dlfcn-win32-src/COPYING "$pkg/licenses/dlfcn-win32"
+    # Cargo's build cache layout can change independently of the target directory.
+    safemlx_id=$(jq -er '.id' <<< "$safemlx")
+    safemlx_out=$(jq -ers --arg id "$safemlx_id" '
+        [ .[] | select(.reason == "build-script-executed" and .package_id == $id) | .out_dir ]
+        | unique
+        | if length == 1 then .[0] else error("expected one safemlx-sys build output") end
+    ' "$stage/build.json")
+    safemlx_out=$(cygpath -u "$safemlx_out")
+    for dll in mlx.dll mlxc.dll libopenblas.dll; do
+        for dir in "$safemlx_out"/{.,bin,build,build/bin}; do
+            if [[ -f $dir/$dll ]]; then
+                cp "$dir/$dll" "$pkg/"
+                break
+            fi
+        done
+        [[ -f $pkg/$dll ]] || { echo "Missing $dll in $safemlx_out" >&2; exit 1; }
+    done
+    cp "$safemlx_out/build/_deps/dlfcn-win32-src/COPYING" "$pkg/licenses/dlfcn-win32"
     # The OpenBLAS 0.3.33 Windows binary distribution omits LICENSE.
     curl --fail --silent --show-error --location \
         https://raw.githubusercontent.com/OpenMathLib/OpenBLAS/62bcfb0dc9f1cfa685fc04135c50e2780c303137/LICENSE \
