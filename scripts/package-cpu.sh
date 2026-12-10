@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a native x86-64 CPU package from the pinned Eredu MLX backend.
+# Build a native CPU package from the pinned Eredu MLX backend.
 set -euo pipefail
 version=${1:?usage: package-cpu.sh VERSION TARGET}
 target=${2:?usage: package-cpu.sh VERSION TARGET}
@@ -8,7 +8,8 @@ cd "$root"
 
 case "$target" in
     x86_64-unknown-linux-gnu) exe=; extension=tar.gz ;;
-    x86_64-pc-windows-msvc) exe=.exe; extension=zip ;;
+    x86_64-pc-windows-msvc) exe=.exe; extension=zip; blas_dll=libopenblas.dll; machine=8664 ;;
+    aarch64-pc-windows-msvc) exe=.exe; extension=zip; blas_dll=openblas.dll; machine=aa64 ;;
     *) echo "unsupported CPU package target: $target" >&2; exit 1 ;;
 esac
 [[ $(rustc -vV | sed -n 's/^host: //p') == "$target" ]]
@@ -49,7 +50,7 @@ if [[ -n "$exe" ]]; then
         | if length == 1 then .[0] else error("expected one safemlx-sys build output") end
     ' "$stage/build.json")
     safemlx_out=$(cygpath -u "$safemlx_out")
-    for dll in mlx.dll mlxc.dll libopenblas.dll; do
+    for dll in mlx.dll mlxc.dll "$blas_dll"; do
         for dir in "$safemlx_out"/{.,bin,build,build/bin}; do
             if [[ -f $dir/$dll ]]; then
                 cp "$dir/$dll" "$pkg/"
@@ -57,6 +58,16 @@ if [[ -n "$exe" ]]; then
             fi
         done
         [[ -f $pkg/$dll ]] || { echo "Missing $dll in $safemlx_out" >&2; exit 1; }
+    done
+    # Windows ARM64 can also execute x64 binaries, so a launch alone does
+    # not establish that the archive contains native binaries.
+    for binary in "$pkg/eredu-plugin$exe" "$pkg/"*.dll; do
+        pe_offset=$(od -An -tu4 -j 60 -N 4 "$binary")
+        actual_machine=$(od -An -tx2 -j "$((pe_offset + 4))" -N 2 "$binary" | tr -d '[:space:]')
+        if [[ $actual_machine != "$machine" ]]; then
+            echo "Unexpected PE machine $actual_machine for ${binary##*/}, expected $machine" >&2
+            exit 1
+        fi
     done
     cp "$safemlx_out/build/_deps/dlfcn-win32-src/COPYING" "$pkg/licenses/dlfcn-win32"
     # The OpenBLAS 0.3.33 Windows binary distribution omits LICENSE.

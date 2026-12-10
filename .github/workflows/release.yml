@@ -22,6 +22,10 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - runner: windows-2022
             target: x86_64-pc-windows-msvc
+            msvc_arch: x64
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            msvc_arch: arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
@@ -46,11 +50,13 @@ jobs:
       - name: Configure the MSVC toolchain for MLX
         if: runner.os == 'Windows'
         shell: cmd
+        env:
+          MSVC_ARCH: ${{ matrix.msvc_arch }}
         run: |
           pushd "C:\Program Files (x86)\Microsoft Visual Studio\Installer\"
           for /f "delims=" %%x in ('.\vswhere.exe -latest -property InstallationPath') do set VSPATH=%%x
           popd
-          call "%VSPATH%\VC\Auxiliary\Build\vcvarsall.bat" x64 || exit /b 1
+          call "%VSPATH%\VC\Auxiliary\Build\vcvarsall.bat" %MSVC_ARCH% || exit /b 1
           >>%GITHUB_ENV% echo CMAKE_GENERATOR=Ninja
           >>%GITHUB_ENV% echo CARGO_PROFILE_DEV_DEBUG=0
           >>%GITHUB_ENV% echo CARGO_PROFILE_TEST_DEBUG=0
@@ -58,7 +64,7 @@ jobs:
           >>%GITHUB_ENV% set INCLUDE
           >>%GITHUB_ENV% set LIB
           >>%GITHUB_ENV% set LIBPATH
-          >>%GITHUB_PATH% echo %VCToolsInstallDir%bin\HostX64\x64
+          >>%GITHUB_PATH% echo %VCToolsInstallDir%bin\Host%MSVC_ARCH%\%MSVC_ARCH%
       - name: Verify (mock tests, fmt, clippy)
         shell: bash
         run: |
