@@ -96,3 +96,7 @@ Every push to `main` publishes a release (`v0.1.<run>`), so
 
 Eredu is MIT OR Apache-2.0; this plugin is Apache-2.0. Model weights have
 their own licences.
+
+The same guidance is published as a browsable site in
+[docs-site](docs-site/). Run `npm run dev` in that directory to preview it
+locally and `npm run build` to produce the static output.
