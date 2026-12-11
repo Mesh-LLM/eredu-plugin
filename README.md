@@ -33,8 +33,9 @@ mesh-llm plugins install Mesh-LLM/eredu-plugin
 ```
 
 This downloads the latest release built from `main` for the current target.
-The Apple Silicon package includes Metal. The Linux x86-64 and Windows x86-64 packages
-use MLX's CPU backend. Windows includes the required MLX and OpenBLAS DLLs.
+The Apple Silicon package includes Metal. Linux x86-64, Windows x86-64 and
+Windows ARM64 use MLX's CPU backend. The Windows packages include the native
+MLX and OpenBLAS DLLs for their architecture.
 On Linux, install BLAS, LAPACK and LAPACKE runtime libraries before starting Mesh
 (`sudo apt-get install libblas3 liblapack3 liblapacke` on Ubuntu 22.04).
 On Windows, use an ASCII path to your model directory.
